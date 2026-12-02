@@ -10,3 +10,10 @@ internal fun parsePlaylistEpisodes(rows: List<List<String>>): List<EpisodeItem> 
             token = token,
         )
     }.mapIndexed { position, episode -> episode.copy(index = position) }
+
+private val firstEpisodeLabel = Regex("""^(?:(?:第|EP(?:ISODE)?)\s*)?(?:0*1|一)(?:\s*[集话話回期](?:\D.*)?|$)""", RegexOption.IGNORE_CASE)
+private val standaloneLabels = setOf("全集", "正片", "完整版", "剧场版", "HD", "BD", "全一话")
+
+internal fun List<EpisodeItem>.firstEpisodeForCheck(): EpisodeItem? =
+    firstOrNull { firstEpisodeLabel.matches(it.label.trim()) }
+        ?: singleOrNull()?.takeIf { it.label.trim() in standaloneLabels }

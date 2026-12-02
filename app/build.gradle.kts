@@ -19,8 +19,8 @@ android {
         applicationId = "io.agedm.tv"
         minSdk = 26
         targetSdk = 35
-        versionCode = 16
-        versionName = "0.3.11"
+        versionCode = 17
+        versionName = "0.3.12"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

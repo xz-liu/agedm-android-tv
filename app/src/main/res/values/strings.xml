@@ -46,4 +46,8 @@
     <string name="section_bangumi_similar">Bangumi 推荐</string>
     <string name="bangumi_empty">Bangumi 信息暂未获取</string>
     <string name="download_channel">离线下载</string>
+    <string name="first_episode_reachable">首集可连</string>
+    <string name="first_episode_unreachable">站内首集未通</string>
+    <string name="first_episode_unknown">首集待确认</string>
+    <string name="first_episode_checking">检测首集…</string>
 </resources>

@@ -22,6 +22,8 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import io.agedm.tv.data.firstEpisodeForCheck
+import io.agedm.tv.data.FirstEpisodeStatus
 import io.agedm.tv.data.ImageWrappedTsDataSource
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -315,6 +317,12 @@ class PlayerActivity : AppCompatActivity() {
                     updateProgressUi()
                 }
 
+                override fun onRenderedFirstFrame() {
+                    if (player.currentMediaItem?.mediaId == playbackRequestId.toString()) {
+                        recordFirstEpisodeResult(FirstEpisodeStatus.REACHABLE)
+                    }
+                }
+
                 override fun onPlayerError(error: PlaybackException) {
                     if (playingDownloaded) {
                         showPlaybackFailure(error)
@@ -589,8 +597,17 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
+    private fun recordFirstEpisodeResult(status: FirstEpisodeStatus) {
+        val id = detail?.animeId ?: return
+        val first = currentSource?.episodes?.firstEpisodeForCheck() ?: return
+        if (!playingDownloaded && currentEpisode == first) {
+            lifecycleScope.launch { app.ageRepository.posterAvailability.recordPlayback(id, status) }
+        }
+    }
+
     private fun playResolvedStream(stream: ResolvedStream) {
         val mediaItem = MediaItem.Builder()
+            .setMediaId(playbackRequestId.toString())
             .setUri(stream.streamUrl)
             .apply {
                 val mimeType = stream.mimeType ?: if (stream.isM3u8) MimeTypes.APPLICATION_M3U8 else null
@@ -652,6 +669,7 @@ class PlayerActivity : AppCompatActivity() {
                 } catch (error: Exception) {
                     if (error is CancellationException) throw error
                     if (attemptId == playbackRequestId) {
+                        recordFirstEpisodeResult(FirstEpisodeStatus.UNKNOWN)
                         binding.loadingText.text = "补充源加载失败，请重新选择播放源"
                         showControls()
                     }
@@ -679,12 +697,14 @@ class PlayerActivity : AppCompatActivity() {
                 }
 
                 binding.loadingText.isVisible = true
+                recordFirstEpisodeResult(FirstEpisodeStatus.UNKNOWN)
                 binding.loadingText.text = "解析失败：未找到可用补充源"
                 showControls()
             }
             return true
         }
 
+        recordFirstEpisodeResult(FirstEpisodeStatus.UNKNOWN)
         return false
     }
 
