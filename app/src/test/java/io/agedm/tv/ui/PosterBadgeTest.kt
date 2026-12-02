@@ -29,6 +29,7 @@ class PosterBadgeTest {
         runBlocking {
             app.ageRepository.posterAvailability.recordPlayback(1, FirstEpisodeStatus.REACHABLE)
             app.ageRepository.posterAvailability.recordPlayback(2, FirstEpisodeStatus.UNKNOWN)
+            app.ageRepository.posterAvailability.recordPlayback(3, FirstEpisodeStatus.UNREACHABLE)
         }
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
         try {
@@ -43,14 +44,16 @@ class PosterBadgeTest {
             }
             activity.setContentView(recycler)
             val looper = shadowOf(Looper.getMainLooper())
-            fun verify(id: Long, expected: Int) {
+            fun verify(id: Long, expected: Int?) {
                 posters.submitList(listOf(AnimeCard(id, "动画$id", "")))
                 val deadline = System.nanoTime() + 5_000_000_000L
                 while (System.nanoTime() < deadline) {
                     looper.idleFor(Duration.ofMillis(125))
                     val holder = recycler.findViewHolderForItemId(id)
                     val badge = holder?.itemView?.findViewById<TextView>(R.id.availabilityBadge)
-                    if (badge?.isShown == true && badge.text == activity.getString(expected)) {
+                    val correct = if (expected == null) badge?.visibility == android.view.View.GONE
+                        else badge?.isShown == true && badge.text == activity.getString(expected)
+                    if (holder != null && correct) {
                         holder.itemView.performClick()
                         assertEquals(id, opened)
                         return
@@ -60,7 +63,9 @@ class PosterBadgeTest {
                 fail("No matching visible badge on poster $id")
             }
             verify(1, R.string.first_episode_reachable)
-            verify(2, R.string.first_episode_unknown)
+            verify(2, null)
+            verify(3, R.string.first_episode_unreachable)
+            verify(4, null)
         } finally { controller.pause().stop().destroy() }
     }
 }

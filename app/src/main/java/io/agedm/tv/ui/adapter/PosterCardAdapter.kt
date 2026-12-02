@@ -3,11 +3,9 @@ package io.agedm.tv.ui.adapter
 import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.Color
-import android.graphics.Rect
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.view.ViewTreeObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
@@ -16,12 +14,11 @@ import io.agedm.tv.AgeTvApplication
 import io.agedm.tv.R
 import io.agedm.tv.data.AnimeCard
 import io.agedm.tv.data.BangumiCollectionStatus
-import io.agedm.tv.data.FirstEpisodeStatus
 import io.agedm.tv.databinding.ItemPosterCardBinding
 import io.agedm.tv.ui.MainActivity
 import io.agedm.tv.ui.loadPosterImage
+import io.agedm.tv.ui.showFirstEpisodeCheck
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -60,46 +57,9 @@ class PosterCardAdapter(
     private var scorePrefetchJobs: List<Job> = emptyList()
     private var attachedRecyclerView: RecyclerView? = null
 
-    private val visibleRect = Rect()
-    private var visibilityScheduled = false
-    private val updateVisible = Runnable {
-        visibilityScheduled = false
-        val view = attachedRecyclerView ?: return@Runnable
-        for (index in 0 until view.childCount) {
-            val child = view.getChildAt(index)
-            val holder = view.getChildViewHolder(child) as? PosterViewHolder ?: continue
-            holder.updateProbe(child.isShown && child.getGlobalVisibleRect(visibleRect))
-        }
-    }
-    private fun scheduleVisibilityCheck() {
-        val view = attachedRecyclerView ?: return
-        if (visibilityScheduled || !view.isAttachedToWindow) return
-        visibilityScheduled = true
-        view.postDelayed(updateVisible, 100)
-    }
-
-    private val onLayout = ViewTreeObserver.OnGlobalLayoutListener { scheduleVisibilityCheck() }
-    private val onScroll = ViewTreeObserver.OnScrollChangedListener { scheduleVisibilityCheck() }
     private val windowListener = object : View.OnAttachStateChangeListener {
-        override fun onViewAttachedToWindow(view: View) {
-            view.viewTreeObserver.addOnGlobalLayoutListener(onLayout)
-            view.viewTreeObserver.addOnScrollChangedListener(onScroll)
-            scheduleVisibilityCheck()
-            restartScorePrefetch()
-        }
-        override fun onViewDetachedFromWindow(view: View) {
-            if (view.viewTreeObserver.isAlive) {
-                view.viewTreeObserver.removeOnGlobalLayoutListener(onLayout)
-                view.viewTreeObserver.removeOnScrollChangedListener(onScroll)
-            }
-            view.removeCallbacks(updateVisible)
-            visibilityScheduled = false
-            val recycler = view as RecyclerView
-            for (i in 0 until recycler.childCount) {
-                (recycler.getChildViewHolder(recycler.getChildAt(i)) as? PosterViewHolder)?.updateProbe(false)
-            }
-            cancelScorePrefetch()
-        }
+        override fun onViewAttachedToWindow(view: View) = restartScorePrefetch()
+        override fun onViewDetachedFromWindow(view: View) = cancelScorePrefetch()
     }
 
     init {
@@ -213,19 +173,18 @@ class PosterCardAdapter(
         super.onDetachedFromRecyclerView(recyclerView)
     }
 
-    override fun onViewAttachedToWindow(holder: PosterViewHolder) = scheduleVisibilityCheck()
-    override fun onViewDetachedFromWindow(holder: PosterViewHolder) = holder.updateProbe(false)
-    override fun onViewRecycled(holder: PosterViewHolder) = holder.updateProbe(false)
-
     inner class PosterViewHolder(
         private val binding: ItemPosterCardBinding,
     ) : RecyclerView.ViewHolder(binding.root) {
 
         private var boundItem: AnimeCard? = null
-        private var probeJob: Job? = null
-        private var probeFocused = false
+        private var badgeJob: Job? = null
 
         init {
+            itemView.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(view: View) = observeCachedBadge()
+                override fun onViewDetachedFromWindow(view: View) = clearBadge()
+            })
             binding.cardRoot.setOnClickListener {
                 val item = boundItem ?: return@setOnClickListener
                 if (selectionMode && onSelectionToggle != null) {
@@ -242,15 +201,14 @@ class PosterCardAdapter(
                 } ?: false
             }
             binding.cardRoot.setOnFocusChangeListener { _, hasFocus ->
-                scheduleVisibilityCheck()
                 binding.titleText.setTextColor(if (hasFocus) Color.parseColor("#E8FFF7") else Color.WHITE)
             }
         }
 
         fun bind(item: AnimeCard) {
-            if (boundItem?.animeId != item.animeId) updateProbe(false)
+            if (boundItem?.animeId != item.animeId) clearBadge()
             boundItem = item
-            scheduleVisibilityCheck()
+            if (itemView.isAttachedToWindow) observeCachedBadge()
             binding.posterImage.loadPosterImage(item.cover)
             binding.titleText.text = item.title
             binding.subtitleText.text = item.subtitle.ifBlank { item.description }
@@ -266,42 +224,24 @@ class PosterCardAdapter(
             bindSelectionState(item)
         }
 
-        fun updateProbe(visible: Boolean) {
-            val focused = itemView.isFocused
-            if (visible && probeJob?.isActive == true && probeFocused == focused) return
-            probeJob?.cancel()
-            probeJob = null
+        private fun clearBadge() {
+            badgeJob?.cancel()
+            badgeJob = null
             binding.availabilityBadge.visibility = View.GONE
+        }
+
+        private fun observeCachedBadge() {
             val id = boundItem?.animeId ?: return
-            if (!visible || id <= 0L) return
+            if (badgeJob?.isActive == true) return
             val owner = itemView.context.findLifecycleOwner() ?: return
             val app = itemView.context.applicationContext as? AgeTvApplication ?: return
-            probeFocused = focused
-            probeJob = owner.lifecycleScope.launch {
+            badgeJob = owner.lifecycleScope.launch {
                 owner.lifecycle.currentStateFlow.map { it.isAtLeast(Lifecycle.State.RESUMED) }
                     .distinctUntilChanged().collectLatest { resumed ->
                         binding.availabilityBadge.visibility = View.GONE
-                        if (!resumed) return@collectLatest
-                        delay(if (focused) 250L else 800L)
-                        while (true) {
-                            if (focused) showProbeBadge(R.string.first_episode_checking, Color.WHITE)
-                            val check = app.ageRepository.posterAvailability.check(id, focused)
-                            when (check.status) {
-                                FirstEpisodeStatus.REACHABLE -> showProbeBadge(R.string.first_episode_reachable, 0xFF9DF3C8.toInt())
-                                FirstEpisodeStatus.UNREACHABLE -> showProbeBadge(R.string.first_episode_unreachable, 0xFFFFBAAC.toInt())
-                                FirstEpisodeStatus.UNKNOWN -> showProbeBadge(R.string.first_episode_unknown, 0xFFE5D4B1.toInt())
-                            }
-                            delay(check.remainingMs(System.currentTimeMillis()).coerceAtLeast(1L))
-                            binding.availabilityBadge.visibility = View.GONE
-                        }
+                        if (resumed) binding.availabilityBadge.showFirstEpisodeCheck(app.ageRepository.posterAvailability.cached(id))
                     }
             }
-        }
-
-        private fun showProbeBadge(label: Int, color: Int) {
-            binding.availabilityBadge.setText(label)
-            binding.availabilityBadge.setTextColor(color)
-            binding.availabilityBadge.visibility = View.VISIBLE
         }
 
         fun bindSelectionState(item: AnimeCard) {

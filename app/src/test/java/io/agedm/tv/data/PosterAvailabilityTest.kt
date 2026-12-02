@@ -15,6 +15,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okio.Buffer
 import org.junit.Assert.*
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -26,6 +27,11 @@ import org.robolectric.annotation.Config
 class PosterAvailabilityTest {
     private val cache get() = ContentCache(AppStorageDatabase.get(RuntimeEnvironment.getApplication()))
     private val probe = FirstEpisodeProbe(OkHttpClient())
+
+    @Before fun clearFixtureCache() = cache.clearAll()
+
+    private fun detail(id: Long) = AnimeDetail(id, "title", "", "", "", "", sources = emptyList(),
+        related = emptyList(), similar = emptyList(), vipSourceKeys = emptySet(), playerJx = PlayerJx())
 
     private fun playlist(tags: String = "") =
         "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n${tags}#EXTINF:2,\nmedia\n#EXT-X-ENDLIST\n"
@@ -39,8 +45,6 @@ class PosterAvailabilityTest {
             assertEquals(FirstEpisodeStatus.UNREACHABLE, check())
             server.enqueue(MockResponse().setBody(playlist()))
             server.enqueue(MockResponse().setBody("error: expired"))
-            assertEquals(FirstEpisodeStatus.UNKNOWN, check())
-            server.enqueue(MockResponse().setResponseCode(429))
             assertEquals(FirstEpisodeStatus.UNKNOWN, check())
             assertEquals(FirstEpisodeStatus.UNKNOWN, probe.checkSources(listOf("js"), { null }, { emptyMap() }))
             assertEquals(FirstEpisodeStatus.UNREACHABLE, probe.checkSources(emptyList(), { null }, { emptyMap() }))
@@ -75,46 +79,47 @@ class PosterAvailabilityTest {
     @Test fun negativeCacheExpiresAndPlaybackCanImmediatelyCorrectIt() = runBlocking {
         var now = 500L
         val calls = AtomicInteger()
-        val lookup: suspend (Long) -> FirstEpisodeStatus = {
+        val lookup: suspend (AnimeDetail) -> FirstEpisodeStatus = {
             if (calls.incrementAndGet() == 1) FirstEpisodeStatus.UNREACHABLE else FirstEpisodeStatus.REACHABLE
         }
         val first = PosterAvailability(cache, lookup) { now }
-        assertEquals(FirstEpisodeStatus.UNREACHABLE, first.check(11, false).status)
+        assertEquals(FirstEpisodeStatus.UNREACHABLE, first.check(detail(11))?.status)
         val reopened = PosterAvailability(cache, lookup) { now }
         now += FirstEpisodeStatus.UNREACHABLE.ttlMs - 1
-        assertEquals(FirstEpisodeStatus.UNREACHABLE, reopened.check(11, true).status)
+        assertEquals(FirstEpisodeStatus.UNREACHABLE, reopened.check(detail(11))?.status)
         assertEquals(1, calls.get())
         now++
-        assertEquals(FirstEpisodeStatus.REACHABLE, reopened.check(11, true).status)
+        assertEquals(FirstEpisodeStatus.REACHABLE, reopened.check(detail(11))?.status)
         assertEquals(2, calls.get())
         reopened.recordPlayback(11, FirstEpisodeStatus.UNKNOWN)
-        assertEquals(FirstEpisodeStatus.UNKNOWN, reopened.check(11, false).status)
+        assertEquals(FirstEpisodeStatus.UNKNOWN, reopened.check(detail(11))?.status)
         reopened.recordPlayback(11, FirstEpisodeStatus.REACHABLE)
-        assertEquals(FirstEpisodeStatus.REACHABLE, reopened.check(11, false).status)
+        assertEquals(FirstEpisodeStatus.REACHABLE, reopened.check(detail(11))?.status)
         assertEquals(2, calls.get())
     }
 
-    @Test fun focusHasCapacityAndCancellingDoesNotCacheFailure() = runBlocking {
-        val firstStarted = CompletableDeferred<Unit>()
-        val finishFirst = CompletableDeferred<Unit>()
+    @Test fun cachedPosterReadsNeverStartOrWaitForADetailCheck() = runBlocking {
+        val started = CompletableDeferred<Unit>()
         val calls = AtomicInteger()
-        val checks = PosterAvailability(cache, { id ->
-            if (id == 7L && calls.incrementAndGet() == 1) {
-                firstStarted.complete(Unit)
-                finishFirst.await()
+        val checks = PosterAvailability(cache, {
+            if (calls.incrementAndGet() == 1) {
+                started.complete(Unit)
+                CompletableDeferred<Unit>().await()
             }
             FirstEpisodeStatus.REACHABLE
         })
-        val background = async { checks.check(7, false) }
-        withTimeout(4000) { firstStarted.await() }
-        val duplicate = async { checks.check(7, false) }
-        assertEquals(FirstEpisodeStatus.REACHABLE, withTimeout(4000) { checks.check(8, true) }.status)
+        repeat(100) { assertNull(checks.cached(it.toLong())) }
+        assertEquals(0, calls.get())
+        val background = async { checks.check(detail(7)) }
+        withTimeout(4000) { started.await() }
+        assertNull(withTimeout(4000) { checks.cached(7) })
         background.cancelAndJoin()
-        assertEquals(FirstEpisodeStatus.REACHABLE, withTimeout(4000) { duplicate.await() }.status)
+        assertNull(checks.cached(7))
+        assertEquals(FirstEpisodeStatus.REACHABLE, checks.check(detail(7))?.status)
         assertEquals(2, calls.get())
     }
 
-    @Test fun simultaneousPostersForOneTitleShareTheResult() = runBlocking {
+    @Test fun repeatedDetailRequestsForOneTitleShareTheResult() = runBlocking {
         val started = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         val calls = AtomicInteger()
@@ -124,12 +129,107 @@ class PosterAvailabilityTest {
             release.await()
             FirstEpisodeStatus.REACHABLE
         })
-        val first = async { checks.check(15, false) }
+        val first = async { checks.check(detail(15)) }
         withTimeout(4000) { started.await() }
-        val duplicate = async { checks.check(15, true) }
+        val duplicate = async { checks.check(detail(15)) }
         release.complete(Unit)
         assertEquals(first.await(), duplicate.await())
         assertEquals(1, calls.get())
+    }
+
+    @Test fun openingADetailUsesItsLoadedLinesAndReturningToTheListOnlyReadsTheResult() = runBlocking {
+        MockWebServer().use { server ->
+            val parserBase = server.url("/parser/").toString()
+            val media = server.url("/video.mp4")
+            val client = OkHttpClient.Builder().addInterceptor { chain ->
+                check(chain.request().url.port == media.port) { "Unexpected extra detail or provider request" }
+                chain.proceed(chain.request())
+            }.build()
+            val repo = AgeRepository(cache = cache, client = client)
+            val episode = EpisodeItem(0, "第01集", "first")
+            val loaded = detail(31).copy(
+                sources = listOf(EpisodeSource("line", "站内", false, listOf(episode))),
+                playerJx = PlayerJx(direct = parserBase),
+            )
+            server.enqueue(MockResponse().setBody("var Vurl = '$media';"))
+            server.enqueue(MockResponse().setBody(Buffer().write(byteArrayOf(0, 0, 0, 24) + "ftypisom".toByteArray())))
+            assertNull(repo.posterAvailability.cached(31))
+            assertEquals(0, server.requestCount)
+            val checked = repo.posterAvailability.check(loaded)
+            assertEquals(FirstEpisodeStatus.REACHABLE, checked?.status)
+            assertEquals("/parser/first", server.takeRequest().path)
+            assertEquals("/video.mp4", server.takeRequest().path)
+            assertEquals(checked, repo.posterAvailability.cached(31))
+            assertEquals(checked, repo.posterAvailability.check(loaded))
+            assertEquals(2, server.requestCount)
+        }
+    }
+
+    @Test fun rateLimitDuringVariantStopsAllChecksAndSurvivesReopening() = runBlocking {
+        MockWebServer().use { server ->
+            var time = 1_000_000L
+            val client = OkHttpClient()
+            fun checker() = FirstEpisodeProbe(client, ProbeRequestLimit(cache, { time }, { time }))
+            var active = checker()
+            val availability = PosterAvailability(cache, {
+                active.checkSources(listOf("one", "two"), { server.url("/$it").toString() }, { emptyMap() })
+            }) { time }
+            server.enqueue(MockResponse().setBody("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1200\na\n#EXT-X-STREAM-INF:BANDWIDTH=900\nb\n"))
+            server.enqueue(MockResponse().setResponseCode(429).addHeader("Retry-After", "900"))
+            server.enqueue(MockResponse().setBody(okio.Buffer().write(byteArrayOf(0, 0, 0, 24) + "ftypisom".toByteArray())))
+            assertNull(availability.check(detail(7)))
+            assertNull(availability.cached(7))
+            assertEquals(2, server.requestCount)
+            active = checker()
+            time += 899_999L
+            assertNull(availability.check(detail(8)))
+            assertEquals(2, server.requestCount)
+            time++
+            assertEquals(FirstEpisodeStatus.REACHABLE, availability.check(detail(7))?.status)
+            assertEquals(3, server.requestCount)
+        }
+    }
+
+    @Test fun requestBudgetCountsRedirectsAndIsSharedAcrossTitles() = runBlocking {
+        MockWebServer().use { server ->
+            var elapsed = 60_000L
+            val active = FirstEpisodeProbe(OkHttpClient(), ProbeRequestLimit(elapsed = { elapsed }))
+            repeat(16) { server.enqueue(MockResponse().setResponseCode(302).addHeader("Location", "/next$it")) }
+            server.enqueue(MockResponse().setBody("ok"))
+            suspend fun read() = active.text(server.url("/test").toString(), emptyMap(), 100)
+            try { read(); fail("Expected the probe limit") } catch (_: ProbePaused) { }
+            assertEquals(16, server.requestCount)
+            elapsed += 59_999L
+            try { read(); fail("Window still active") } catch (_: ProbePaused) { }
+            assertEquals(16, server.requestCount)
+            elapsed++
+            assertEquals("ok", read())
+        }
+    }
+
+    @Test fun retryDateAndMissingHeaderPauseOnlyAutomaticProbes() = runBlocking {
+        for ((header, wait) in listOf("Thu, 01 Jan 1970 01:00:00 GMT" to 3_600_000L, null to 300_000L)) {
+            MockWebServer().use { server ->
+                var time = 0L
+                val client = OkHttpClient()
+                val active = FirstEpisodeProbe(client, ProbeRequestLimit(now = { time }))
+                server.enqueue(MockResponse().setResponseCode(503).apply {
+                    if (header != null) addHeader("Retry-After", header)
+                })
+                server.enqueue(MockResponse().setBody("player"))
+                server.enqueue(MockResponse().setBody("probe"))
+                val url = server.url("/episode")
+                suspend fun read() = active.text(url.toString(), emptyMap(), 100)
+                try { read(); fail("Expected cooldown") } catch (_: ProbePaused) { }
+                time = wait - 1
+                try { read(); fail("Cooldown should survive other requests") } catch (_: ProbePaused) { }
+                client.newCall(okhttp3.Request.Builder().url(url).build()).execute().use {
+                    assertEquals("player", it.body?.string())
+                }
+                time++
+                assertEquals("probe", read())
+            }
+        }
     }
 
     @Test fun firstRegularEpisodeIsChosenEvenInReverseOrder() {

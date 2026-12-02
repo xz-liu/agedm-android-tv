@@ -36,6 +36,7 @@ import io.agedm.tv.data.loadedSupplementalProviders
 import io.agedm.tv.data.mergeDistinctSources
 import io.agedm.tv.data.orderedByPriority
 import io.agedm.tv.data.replaceSourcesForProvider
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import io.agedm.tv.databinding.ActivityDetailBinding
 import io.agedm.tv.ui.adapter.EpisodeAdapter
@@ -59,6 +60,7 @@ class DetailActivity : AppCompatActivity() {
 
     private val downloadSelection = EpisodeDownloadSelection()
     private var detail: AnimeDetail? = null
+    private val availabilityDetail = MutableStateFlow<AnimeDetail?>(null)
     private var selectedSourceIndex: Int = 0
     private var selectedEpisodeIndex: Int = 0
     private var previewSourceIndex: Int = 0
@@ -89,6 +91,19 @@ class DetailActivity : AppCompatActivity() {
         collectIncomingRoutes()
         collectBangumiMetadataUpdates()
         loadDetail()
+        val id = intent.getLongExtra(EXTRA_ANIME_ID, 0L)
+        if (id > 0 && !isFinishing) {
+            lifecycleScope.launch {
+                repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    availabilityDetail.collectLatest { onlineDetail ->
+                        binding.availabilityBadge.isVisible = false
+                        val checks = app.ageRepository.posterAvailability
+                        val result = if (onlineDetail == null) checks.cached(id) else checks.check(onlineDetail)
+                        binding.availabilityBadge.showFirstEpisodeCheck(result)
+                    }
+                }
+            }
+        }
     }
 
     override fun onResume() {
@@ -351,6 +366,7 @@ class DetailActivity : AppCompatActivity() {
                     val previousSourceKey = detail?.sources?.getOrNull(previewSourceIndex)?.key
                     val previousEpisodeIndex = previewEpisodeIndex.takeIf { showingCached }
                     detail = orderedDetail
+                    availabilityDetail.value = orderedDetail
                     lastSourceRefreshMs = android.os.SystemClock.elapsedRealtime()
                     bindDetail(
                         orderedDetail,
@@ -682,6 +698,7 @@ class DetailActivity : AppCompatActivity() {
                 val preferredSourceKey = detail?.sources?.getOrNull(previewSourceIndex)?.key
                 val preferredEpisodeIndex = previewEpisodeIndex
                 detail = refreshedDetail
+                availabilityDetail.value = refreshedDetail
                 lastSourceRefreshMs = android.os.SystemClock.elapsedRealtime()
                 bindDetail(
                     loadedDetail = refreshedDetail,

@@ -419,25 +419,16 @@ class AgeRepository(
     }
 
     private val firstEpisodeProbe by lazy {
-        FirstEpisodeProbe(client.newBuilder().callTimeout(5, java.util.concurrent.TimeUnit.SECONDS).build())
+        FirstEpisodeProbe(client.newBuilder().callTimeout(5, java.util.concurrent.TimeUnit.SECONDS).build(), ProbeRequestLimit(cache))
     }
     internal val posterAvailability by lazy { PosterAvailability(cache, ::checkFirstEpisode) }
 
-    private suspend fun checkFirstEpisode(animeId: Long): FirstEpisodeStatus {
+    private suspend fun checkFirstEpisode(detail: AnimeDetail): FirstEpisodeStatus {
         val headers = mapOf("User-Agent" to USER_AGENT, "Referer" to MOBILE_REFERER)
-        val body = cache?.get("detail_$animeId", TTL_DETAIL_MS)
-            ?: firstEpisodeProbe.text(apiUrl("detail/$animeId"), headers, 1024 * 1024L)
-        val response = try {
-            json.decodeFromString<AgeDetailResponse>(body)
-        } catch (_: kotlinx.serialization.SerializationException) {
-            return FirstEpisodeStatus.UNKNOWN
-        }
-        if (response.video.id != animeId) return FirstEpisodeStatus.UNKNOWN
-        val detail = response.toAnimeDetail(emptyList(), null)
-        val parsers = response.video.playlists.keys.map { key ->
-            val source = detail.sources.firstOrNull { it.key == key }
-            val episode = source?.episodes?.firstEpisodeForCheck()
-            if (source == null || episode == null) null else runCatching { buildParserUrl(detail, source, episode) }.getOrNull()
+        val parsers = detail.sources.filter { it.resolver == SourceResolver.AGE_PARSER }.map { source ->
+            source.episodes.firstEpisodeForCheck()?.let { episode ->
+                runCatching { buildParserUrl(detail, source, episode) }.getOrNull()
+            }
         }
         return firstEpisodeProbe.checkSources(parsers, { parser ->
             streamPattern.find(firstEpisodeProbe.text(parser, headers, 192 * 1024L))?.groupValues?.get(1)?.takeIf { it.isNotBlank() }

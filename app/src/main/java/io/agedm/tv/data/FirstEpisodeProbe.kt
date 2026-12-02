@@ -26,7 +26,9 @@ private const val SAMPLE_LIMIT = 2048L
 
 /** Checks a fresh parser result, never sharing its signed media URL with the player. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-internal class FirstEpisodeProbe(private val client: OkHttpClient) {
+internal class FirstEpisodeProbe(client: OkHttpClient, private val limit: ProbeRequestLimit = ProbeRequestLimit()) {
+    private val client = client.newBuilder().retryOnConnectionFailure(false).addNetworkInterceptor(limit).build()
+
     suspend fun text(url: String, headers: Map<String, String>, limit: Long): String =
         get(url, headers) { response ->
             val bytes = response.peekBody(limit + 1).bytes()
@@ -49,6 +51,8 @@ internal class FirstEpisodeProbe(private val client: OkHttpClient) {
                 val url = resolve(parser)
                 if (url != null && checkMedia(url, headers(parser))) return FirstEpisodeStatus.REACHABLE
                 uncertain = true // A dynamic parser or an unrecognized format needs the actual player.
+            } catch (paused: ProbePaused) {
+                throw paused
             } catch (_: MissingResource) {
                 // A 404/410 on one route says nothing about the other routes.
             } catch (_: IOException) {
@@ -85,6 +89,8 @@ internal class FirstEpisodeProbe(private val client: OkHttpClient) {
                     try {
                         if (checkMedia(variant.url.toString(), headers, playlist)) return true
                         allMissing = false
+                    } catch (paused: ProbePaused) {
+                        throw paused
                     } catch (_: MissingResource) {
                         // Try the next rendition before declaring this route missing.
                     } catch (_: IOException) {
@@ -133,6 +139,7 @@ internal class FirstEpisodeProbe(private val client: OkHttpClient) {
 
     private suspend fun <T> get(url: String, headers: Map<String, String>, read: (Response) -> T): T =
         suspendCancellableCoroutine { continuation ->
+            limit.ensureAllowed()
             val request = Request.Builder().url(url).apply { headers.forEach { (key, value) -> header(key, value) } }.build()
             val call = client.newCall(request)
             continuation.invokeOnCancellation { call.cancel() }
