@@ -218,7 +218,7 @@ class DetailActivity : AppCompatActivity() {
         binding.latestEpisodeButton.setOnClickListener {
             val source = detail?.sources?.getOrNull(previewSourceIndex) ?: return@setOnClickListener
             val latest = source.episodes.lastOrNull() ?: return@setOnClickListener
-            launchPlayer(previewSourceIndex, latest.index, preferredSourceKey = source.key)
+            launchPlayer(previewSourceIndex, latest.index, preferredSourceKey = source.key, playLatest = true)
         }
         binding.episodeOrderButton.setOnClickListener {
             episodesDescending = !episodesDescending
@@ -905,6 +905,7 @@ class DetailActivity : AppCompatActivity() {
         preferredSourceKey: String? = null,
         resumePositionMs: Long = 0L,
         preferResumePrompt: Boolean = true,
+        playLatest: Boolean = false,
     ) {
         val loadedDetail = detail ?: return
         startActivity(
@@ -916,6 +917,7 @@ class DetailActivity : AppCompatActivity() {
                 preferredSourceKey = preferredSourceKey,
                 resumePositionMs = resumePositionMs,
                 preferResumePrompt = preferResumePrompt,
+                playLatest = playLatest,
             ).putExtra(EXTRA_FROM_LIBRARY, intent.getBooleanExtra(EXTRA_FROM_LIBRARY, false)),
         )
     }

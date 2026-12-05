@@ -472,8 +472,9 @@ class PlayerActivity : AppCompatActivity() {
                 }
                 val record = app.playbackStore.getRecord(animeId)
                 val preferPrompt = intent.getBooleanExtra(EXTRA_PREFER_RESUME_PROMPT, true)
-                if (preferPrompt && shouldOfferResume(record, ordered)) {
-                    showResumePrompt(record!!)
+                val latestSourceKey = if (intent.getBooleanExtra(EXTRA_PLAY_LATEST, false)) sourceKey else null
+                if (preferPrompt && record != null && shouldOfferResume(record, ordered, latestSourceKey, episodeIndex)) {
+                    showResumePrompt(record)
                 } else {
                     val selection = resolveSelection(record, useRecord = false)
                     beginPlayback(selection.first, selection.second, intent.getLongExtra(EXTRA_RESUME_POSITION_MS, 0L))
@@ -483,13 +484,6 @@ class PlayerActivity : AppCompatActivity() {
                 binding.loadingText.text = "加载失败：${error.message.orEmpty()}"
                 showControls()
             }
-        }
-    }
-
-    private fun shouldOfferResume(record: PlaybackRecord?, detail: AnimeDetail): Boolean {
-        if (record == null || record.completed || record.positionMs < 30_000L) return false
-        return detail.sources.any { source ->
-            source.key == record.sourceKey && source.episodes.any { it.index == record.episodeIndex }
         }
     }
 
@@ -1152,6 +1146,7 @@ class PlayerActivity : AppCompatActivity() {
         private const val EXTRA_SOURCE_KEY = "extra_source_key"
         private const val EXTRA_RESUME_POSITION_MS = "extra_resume_position_ms"
         private const val EXTRA_PREFER_RESUME_PROMPT = "extra_prefer_resume_prompt"
+        private const val EXTRA_PLAY_LATEST = "extra_play_latest"
         fun createIntent(
             context: Context,
             animeId: Long,
@@ -1161,6 +1156,7 @@ class PlayerActivity : AppCompatActivity() {
             resumePositionMs: Long = 0L,
             preferResumePrompt: Boolean = true,
             returnToDownloads: Boolean = false,
+            playLatest: Boolean = false,
         ): Intent {
             return Intent(context, PlayerActivity::class.java)
                 .putExtra(EXTRA_RETURN_TO_DOWNLOADS, returnToDownloads)
@@ -1170,6 +1166,7 @@ class PlayerActivity : AppCompatActivity() {
                 .putExtra(EXTRA_SOURCE_KEY, preferredSourceKey)
                 .putExtra(EXTRA_RESUME_POSITION_MS, resumePositionMs)
                 .putExtra(EXTRA_PREFER_RESUME_PROMPT, preferResumePrompt)
+                .putExtra(EXTRA_PLAY_LATEST, playLatest)
         }
     }
 }
